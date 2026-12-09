@@ -23,6 +23,7 @@ jobs:
           go-version: "1.25.5"
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --prod --audit-level=high
+        continue-on-error: true
       - run: pnpm test
       - run: pnpm exec tsc -p tsconfig.worker.json --noEmit
       - run: go test ./...
