@@ -5,18 +5,25 @@ const layoutSource = readFileSync(
   new URL('../web/components/Layout.tsx', import.meta.url),
   'utf8',
 )
+const logoSource = readFileSync(
+  new URL('../web/components/Logo.tsx', import.meta.url),
+  'utf8',
+)
 
-test('header aligns logo, language switch, and GitHub button on the same vertical center line', () => {
+test('header shows the HIKLINK.CV logo and the language switch on one line', () => {
   expect(layoutSource).toContain(
     'className="flex flex-row items-center gap-2 no-underline"',
   )
   expect(layoutSource).toContain('className="flex items-center gap-2"')
-  expect(layoutSource).toContain("height: '80px'")
-  expect(layoutSource).toContain("width: 'auto'")
-  expect(layoutSource).not.toContain('height="80"')
-  expect(layoutSource).toContain("position: 'relative'")
-  expect(layoutSource).toContain("top: '10px'")
-  expect(layoutSource).not.toContain('translateY')
-  expect(layoutSource).not.toContain('style="top: 14px"')
-  expect(layoutSource).not.toContain('top: -10')
+  expect(layoutSource).toContain('<Logo />')
+  expect(layoutSource).not.toContain('/logo.png')
+  expect(layoutSource).not.toContain('github.com/oustn/cloudflare-drop')
+})
+
+test('logo renders the heart-link mark and the HIKLINK.CV wordmark', () => {
+  expect(logoSource).toContain('aria-label="HIKLINK.CV"')
+  expect(logoSource).toContain('HIK')
+  expect(logoSource).toContain('LINK')
+  expect(logoSource).toContain('.CV')
+  expect(logoSource).toContain("const BRAND_RED = '#dd2026'")
 })

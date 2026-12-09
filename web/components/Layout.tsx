@@ -3,12 +3,11 @@ import { useState } from 'preact/hooks'
 import Container from '@mui/material/Container'
 import Link from '@mui/material/Link'
 import Box from '@mui/material/Box'
-import Typography from '@mui/material/Typography'
 import Backdrop from '@mui/material/Backdrop'
 import CircularProgress from '@mui/material/CircularProgress'
-import IconButton from '@mui/material/IconButton'
 
-import { Message, useMessage, Github } from './'
+import { Message, useMessage } from './'
+import { Logo } from './Logo'
 import { LanguageSwitch } from '../i18n'
 
 export interface LayoutProps {
@@ -48,38 +47,12 @@ export function Layout({ children }: LayoutProps) {
           <Link
             href="/"
             className="flex flex-row items-center gap-2 no-underline"
+            aria-label="HIKLINK.CV"
           >
-            <Box
-              component="img"
-              className="block"
-              src="/logo.png"
-              alt="brand"
-              sx={{
-                height: '80px',
-                position: 'relative',
-                top: '10px',
-                width: 'auto',
-              }}
-            />
-            <Typography
-              variant="h4"
-              color="primary"
-              sx={{
-                fontFamily: 'DingDing',
-                lineHeight: 1,
-              }}
-            >
-              Cloudflare Drop
-            </Typography>
+            <Logo />
           </Link>
           <Box className="flex items-center gap-2">
             <LanguageSwitch />
-            <IconButton
-              href="https://github.com/oustn/cloudflare-drop"
-              target="_blank"
-            >
-              <Github />
-            </IconButton>
           </Box>
         </Box>
         {injectedChildren}

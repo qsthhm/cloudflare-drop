@@ -29,22 +29,27 @@ test('file share area supports both click selection and drag-and-drop upload', (
   expect(homeSource).toContain('onDragOver={handleFileDragOver}')
   expect(homeSource).toContain('onDragLeave={handleFileDragLeave}')
   expect(homeSource).toContain('onKeyDown={handleFileKeyDown}')
-  expect(homeSource).toContain('component="label"')
-  expect(homeSource).toContain('<VisuallyHiddenInput')
+  expect(homeSource).toContain('<label')
+  expect(homeSource).toContain('type="file"')
   expect(homeSource).toContain('fileInputRef.current?.click()')
-  expect(homeSource).toContain('selectFile(file)')
-  expect(homeSource).toContain("i18n.t('home.dropFileHint')")
-  expect(homeSource).toContain("i18n.t('home.dropFileSubHint')")
+  expect(homeSource).toContain('selectFile(dropped)')
+  expect(homeSource).toContain("i18n.t('hk.dropHint')")
+  expect(homeSource).toContain("i18n.t('hk.maxSize', { size: MAX_SIZE })")
   expect(homeSource).toContain("i18n.t('home.folderUploadNotSupported')")
 })
 
-test('file share dropzone height matches the text share input box', () => {
-  expect(homeSource).toContain(
-    '<TabPanel value="file" sx={{ height: 230, pl: 0, pr: 0 }}>',
-  )
-  expect(homeSource).not.toContain(
-    '<TabPanel value="file" sx={{ height: 230, pl: 0, pr: 0, pb: 0 }}>',
-  )
+test('home leads with file sending and keeps text as a secondary mode', () => {
+  expect(homeSource).toContain('class={`hk-dropzone')
+  expect(homeSource).toContain('setTextMode(!textMode)')
+  expect(homeSource).toContain("i18n.t('hk.switchToText')")
+  expect(homeSource).toContain('<textarea')
+})
+
+test('burn-after-reading and share password stay visible next to the send button', () => {
+  expect(homeSource).toContain("i18n.t('home.burnAfterRead')")
+  expect(homeSource).toContain("i18n.t('hk.setPassword')")
+  expect(homeSource).toContain('autoComplete="new-password"')
+  expect(homeSource).toContain('password: encrypt ? password')
 })
 
 test('file share dropzone copy is translated', () => {

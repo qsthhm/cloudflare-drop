@@ -110,6 +110,12 @@ class HistoryState {
 
 const state = new HistoryState()
 
+/** Read-only access for views that render their own history list. */
+export const historyState: Pick<
+  HistoryState,
+  'list' | 'sharedList' | 'receivedList'
+> = state
+
 export const historyApi = {
   insertReceived(code: string, file = false) {
     return state.insertReceived(code, file)
