@@ -91,4 +91,6 @@ test('TypeScript and Go retain V2 encrypted-file compatibility', async () => {
     type: manifest.type,
   })
   await expect(decrypted.blob.text()).resolves.toBe(plaintext)
-})
+  // Encrypting the large fixture takes ~5s on GitHub runners; the default 5s
+  // timeout made this test flaky without anything being wrong.
+}, 30_000)
