@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite'
 import dayjs from 'dayjs'
 import QrCode from 'qrcode-svg'
 import type { AxiosProgressEvent } from 'axios'
+import { zipSync } from 'fflate'
 
 import {
   decryptPlainText,
@@ -27,6 +28,7 @@ import './home.css'
 
 const envMax = Number.parseInt(import.meta.env.SHARE_MAX_SIZE_IN_MB, 10)
 const MAX_SIZE = Number.isNaN(envMax) || envMax <= 0 ? 10 : envMax
+const MAX_BYTES = MAX_SIZE * 1000 * 1000
 const CODE_LENGTH = 6
 const TEXT_TYPE = 'plain/string'
 
@@ -91,6 +93,23 @@ function TextIcon({ size = 20 }: { size?: number }) {
       <path d="M5 6h14" />
       <path d="M5 12h14" />
       <path d="M5 18h9" />
+    </svg>
+  )
+}
+
+function PlusIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      aria-hidden="true"
+    >
+      <path d="M12 5v14M5 12h14" />
     </svg>
   )
 }
@@ -194,6 +213,33 @@ function formatSize(bytes: number) {
 
 function shareUrlFor(code: string) {
   return `${window.location.origin}/?code=${code}`
+}
+
+async function zipFiles(list: File[]) {
+  const entries: Record<string, Uint8Array> = {}
+  const used = new Set<string>()
+  for (const item of list) {
+    let name = item.name || 'file'
+    if (used.has(name)) {
+      const dot = name.lastIndexOf('.')
+      const base = dot > 0 ? name.slice(0, dot) : name
+      const ext = dot > 0 ? name.slice(dot) : ''
+      let index = 2
+      while (used.has(`${base} (${index})${ext}`)) index += 1
+      name = `${base} (${index})${ext}`
+    }
+    used.add(name)
+    entries[name] = new Uint8Array(await item.arrayBuffer())
+  }
+  // Store only: most shared files (images, PDFs, archives) are already compressed.
+  const zipped = zipSync(entries, { level: 0 })
+  return new File(
+    [zipped],
+    `hiklink-${dayjs().format('YYYYMMDD-HHmmss')}.zip`,
+    {
+      type: 'application/zip',
+    },
+  )
 }
 
 function hasShareCodeParam(value: string) {
@@ -375,13 +421,17 @@ export const HomeMain = observer(function HomeMain() {
   // send
   const [textMode, setTextMode] = useState(false)
   const [text, setText] = useState('')
-  const [file, setFile] = useState<File | null>(null)
+  const [files, setFiles] = useState<File[]>([])
+  const filesRef = useRef<File[]>([])
+  filesRef.current = files
   const [isFileDragging, setFileDragging] = useState(false)
   const [duration, setDuration] = useState('')
   const [isEphemeral, setEphemeral] = useState(false)
   const [encrypt, setEncrypt] = useState(false)
   const [password, setPassword] = useState('')
-  const [sending, setSending] = useState<null | 'encrypting' | number>(null)
+  const [sending, setSending] = useState<
+    null | 'packing' | 'encrypting' | number
+  >(null)
   const [sent, setSent] = useState<SentShare | null>(null)
   const [copied, setCopied] = useState('')
   const copiedTimer = useRef(0)
@@ -444,19 +494,30 @@ export const HomeMain = observer(function HomeMain() {
   }
 
   /* ----- send ----- */
-  const selectFile = (next: File | null) => {
-    if (next && next.size > MAX_SIZE * 1000 * 1000) {
-      showError(i18n.t('home.fileTooLarge', { size: MAX_SIZE }))
-      return false
+  const addFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return false
+    const next = [...filesRef.current]
+    let total = next.reduce((sum, item) => sum + item.size, 0)
+    let rejected = false
+    for (const item of incoming) {
+      if (total + item.size > MAX_BYTES) {
+        rejected = true
+        continue
+      }
+      next.push(item)
+      total += item.size
     }
-    setFile(next)
-    return true
+    if (rejected) showError(i18n.t('hk.totalTooLarge', { size: MAX_SIZE }))
+    filesRef.current = next
+    setFiles(next)
+    return !rejected
   }
 
   const handleFileChange = (event: Event) => {
     const target = event.target as HTMLInputElement
-    const next = target.files?.[0] ?? null
-    if (!selectFile(next)) target.value = ''
+    addFiles(Array.from(target.files ?? []))
+    // Reset so the same file can be picked again after removing it.
+    target.value = ''
   }
 
   const handleFileDragOver = (event: DragEvent) => {
@@ -482,8 +543,8 @@ export const HomeMain = observer(function HomeMain() {
       showError(i18n.t('home.folderUploadNotSupported'))
       return
     }
-    const dropped = event.dataTransfer?.files?.[0] ?? null
-    if (dropped) selectFile(dropped)
+    const dropped = Array.from(event.dataTransfer?.files ?? [])
+    if (dropped.length > 0) addFiles(dropped)
   }
 
   const handleFileKeyDown = (event: KeyboardEvent) => {
@@ -492,24 +553,42 @@ export const HomeMain = observer(function HomeMain() {
     fileInputRef.current?.click()
   }
 
-  const removeFile = () => {
-    setFile(null)
+  const removeFileAt = (index: number) => {
+    const next = filesRef.current.filter(
+      (_item, position) => position !== index,
+    )
+    filesRef.current = next
+    setFiles(next)
+  }
+
+  const clearFiles = () => {
+    filesRef.current = []
+    setFiles([])
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
+  const totalSize = files.reduce((sum, item) => sum + item.size, 0)
+
   const canSend =
     sending === null &&
-    (textMode ? text.trim().length > 0 : !!file) &&
+    (textMode ? text.trim().length > 0 : files.length > 0) &&
     (!encrypt || password.length > 0)
 
   const handleShare = async () => {
     if (!canSend) return
-    const data: Blob | null = textMode
-      ? new Blob([text], { type: TEXT_TYPE })
-      : file
-    if (!data) return
-    setSending(encrypt ? 'encrypting' : 0)
     try {
+      let data: Blob
+      if (textMode) {
+        data = new Blob([text], { type: TEXT_TYPE })
+      } else if (files.length === 1) {
+        data = files[0]
+      } else {
+        setSending('packing')
+        // Let the "packing" label paint before the synchronous zip runs.
+        await new Promise((resolve) => window.setTimeout(resolve, 30))
+        data = await zipFiles(files)
+      }
+      setSending(encrypt ? 'encrypting' : 0)
       const uploaded = await uploadFile(
         {
           data,
@@ -537,7 +616,7 @@ export const HomeMain = observer(function HomeMain() {
   const resetSend = () => {
     setSent(null)
     setText('')
-    removeFile()
+    clearFiles()
     setPassword('')
     setEncrypt(false)
     setEphemeral(false)
@@ -621,17 +700,17 @@ export const HomeMain = observer(function HomeMain() {
     const data = event.clipboardData
     if (!data || historyOpen) return
     const editable = isEditableTarget(event.target)
-    const files = Array.from(data.files ?? [])
+    const pastedFiles = Array.from(data.files ?? [])
     const hasText = Array.from(data.types ?? []).includes('text/plain')
 
-    // Files (screenshots, files copied in Finder/Explorer) become the file to send.
-    if (files.length > 0 && (!editable || !hasText)) {
+    // Files (screenshots, files copied in Finder/Explorer) are added to the send list.
+    if (pastedFiles.length > 0 && (!editable || !hasText)) {
       if (sending !== null) return
       event.preventDefault()
       if (sent) resetSend()
       setTab('send')
       setTextMode(false)
-      selectFile(normalizePastedFile(files[0]))
+      addFiles(pastedFiles.map(normalizePastedFile))
       return
     }
 
@@ -766,11 +845,22 @@ export const HomeMain = observer(function HomeMain() {
       : i18n.t('hk.keptForever')
 
   const sendingLabel =
-    sending === 'encrypting'
-      ? i18n.t('hk.preparing')
-      : typeof sending === 'number'
-        ? i18n.t('hk.uploading', { progress: sending })
-        : i18n.t('hk.send')
+    sending === 'packing'
+      ? i18n.t('hk.packing')
+      : sending === 'encrypting'
+        ? i18n.t('hk.preparing')
+        : typeof sending === 'number'
+          ? i18n.t('hk.uploading', { progress: sending })
+          : i18n.t('hk.send')
+
+  const isZh = i18n.locale.startsWith('zh')
+  const filesSummary =
+    files.length === 1
+      ? i18n.t('hk.filesSummaryOne', { size: formatSize(totalSize) })
+      : i18n.t('hk.filesSummary', {
+          count: files.length,
+          size: formatSize(totalSize),
+        })
 
   const digits = code.split('')
   const activeIndex = Math.min(digits.length, CODE_LENGTH - 1)
@@ -796,14 +886,25 @@ export const HomeMain = observer(function HomeMain() {
         <a href="/" class="hk-home-link" aria-label={i18n.t('hk.home')}>
           <Logo />
         </a>
-        <button
-          type="button"
-          class="hk-btn hk-btn-ghost"
-          onClick={() => setHistoryOpen(true)}
-        >
-          <HistoryIcon />
-          {i18n.t('hk.history')}
-        </button>
+        <div class="hk-header-actions">
+          <button
+            type="button"
+            class="hk-btn hk-btn-ghost"
+            lang={isZh ? 'en' : 'zh-CN'}
+            aria-label={i18n.t('hk.switchLanguage')}
+            onClick={() => i18n.setLocale(isZh ? 'en' : 'zh-CN')}
+          >
+            {i18n.t('hk.langToggle')}
+          </button>
+          <button
+            type="button"
+            class="hk-btn hk-btn-ghost"
+            onClick={() => setHistoryOpen(true)}
+          >
+            <HistoryIcon />
+            {i18n.t('hk.history')}
+          </button>
+        </div>
       </header>
 
       <main class="hk-main">
@@ -852,11 +953,21 @@ export const HomeMain = observer(function HomeMain() {
               class="hk-section"
             >
               <div class="hk-section-head">
-                <h2 id="hk-send-title" class="hk-section-title">
-                  {(sent ? !sent.isFile : textMode)
-                    ? i18n.t('hk.sendText')
-                    : i18n.t('hk.sendFile')}
-                </h2>
+                {sent ? (
+                  <span />
+                ) : (
+                  <label class="hk-check">
+                    <input
+                      type="checkbox"
+                      checked={textMode}
+                      disabled={sending !== null}
+                      onChange={(event) =>
+                        setTextMode((event.target as HTMLInputElement).checked)
+                      }
+                    />
+                    {i18n.t('hk.textOnly')}
+                  </label>
+                )}
                 {sent ? (
                   <button
                     type="button"
@@ -866,22 +977,16 @@ export const HomeMain = observer(function HomeMain() {
                     {i18n.t('hk.sendAnother')}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    class="hk-btn hk-btn-ghost"
-                    disabled={sending !== null}
-                    onClick={() => setTextMode(!textMode)}
-                  >
-                    {textMode
-                      ? i18n.t('hk.switchToFile')
-                      : i18n.t('hk.switchToText')}
-                  </button>
+                  !textMode &&
+                  files.length > 0 && (
+                    <span class="hk-muted">{filesSummary}</span>
+                  )
                 )}
               </div>
 
               {!sent && (
                 <>
-                  {!textMode && !file && (
+                  {!textMode && files.length === 0 && (
                     <label
                       class={`hk-dropzone${isFileDragging ? ' is-dragging' : ''}`}
                       role="button"
@@ -909,35 +1014,72 @@ export const HomeMain = observer(function HomeMain() {
                         ref={fileInputRef}
                         class="hk-visually-hidden"
                         type="file"
+                        multiple
                         tabIndex={-1}
                         onChange={handleFileChange}
                       />
                     </label>
                   )}
 
-                  {!textMode && file && (
+                  {!textMode && files.length > 0 && (
                     <div
-                      class="hk-file-row"
+                      class={`hk-filebox${isFileDragging ? ' is-dragging' : ''}`}
+                      onDragEnter={handleFileDragOver}
                       onDragOver={handleFileDragOver}
                       onDragLeave={handleFileDragLeave}
                       onDrop={handleFileDrop}
                     >
-                      <span class="hk-type-icon">
-                        <FileIcon />
-                      </span>
-                      <span class="hk-file-meta">
-                        <span class="hk-ellipsis">{file.name}</span>
-                        <span class="hk-muted">{formatSize(file.size)}</span>
-                      </span>
-                      <button
-                        type="button"
-                        class="hk-btn hk-btn-icon"
-                        aria-label={i18n.t('hk.removeFile')}
-                        disabled={sending !== null}
-                        onClick={removeFile}
-                      >
-                        <CloseIcon />
-                      </button>
+                      <ul class="hk-filelist">
+                        {files.map((item, index) => (
+                          <li
+                            class="hk-filelist-row"
+                            key={`${item.name}-${item.size}-${index}`}
+                          >
+                            <span class="hk-type-icon is-sm">
+                              <FileIcon size={16} />
+                            </span>
+                            <span class="hk-file-meta">
+                              <span class="hk-ellipsis">{item.name}</span>
+                              <span class="hk-muted">
+                                {formatSize(item.size)}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              class="hk-btn hk-btn-icon"
+                              aria-label={`${i18n.t('hk.removeFile')} ${item.name}`}
+                              disabled={sending !== null}
+                              onClick={() => removeFileAt(index)}
+                            >
+                              <CloseIcon />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      <div class="hk-filebox-foot">
+                        <label
+                          class="hk-btn hk-btn-ghost"
+                          role="button"
+                          tabIndex={0}
+                          aria-disabled={sending !== null}
+                          onKeyDown={handleFileKeyDown}
+                        >
+                          <PlusIcon />
+                          {i18n.t('hk.addMore')}
+                          <input
+                            ref={fileInputRef}
+                            class="hk-visually-hidden"
+                            type="file"
+                            multiple
+                            tabIndex={-1}
+                            disabled={sending !== null}
+                            onChange={handleFileChange}
+                          />
+                        </label>
+                        {files.length > 1 && (
+                          <span class="hk-muted">{i18n.t('hk.zipNote')}</span>
+                        )}
+                      </div>
                     </div>
                   )}
 

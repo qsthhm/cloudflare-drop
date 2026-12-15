@@ -290,6 +290,61 @@
   white-space: nowrap;
 }
 
+/* Selected files */
+.hk-filebox {
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--hk-divider);
+  border-radius: 12px;
+  background: var(--hk-white);
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.hk-filebox.is-dragging {
+  border-style: dashed;
+  border-color: var(--hk-red);
+  background: var(--hk-red-subtle);
+}
+.hk-filelist {
+  flex: 1;
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 248px;
+  overflow: auto;
+}
+.hk-filelist-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 4px 6px 8px;
+  border-radius: 8px;
+}
+.hk-filelist-row:hover {
+  background: var(--hk-page);
+}
+.hk-type-icon.is-sm {
+  width: 32px;
+  height: 32px;
+}
+.hk-filebox-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px 6px 8px;
+  border-top: 1px solid var(--hk-divider);
+}
+.hk-filebox-foot .hk-btn[aria-disabled='true'] {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
 /* File / item rows */
 .hk-file-row {
   display: flex;
@@ -331,8 +386,8 @@
 .hk-textarea {
   display: block;
   width: 100%;
-  height: 140px;
-  padding: 8px 12px;
+  height: 160px;
+  padding: 12px 16px;
   resize: vertical;
   border: 1px solid var(--hk-divider);
   border-radius: 8px;
@@ -450,8 +505,13 @@
   flex: 1;
   min-width: 0;
 }
-.hk-section-head .hk-btn-ghost,
-.hk-header .hk-btn-ghost {
+.hk-section-head .hk-btn-ghost {
+  margin-right: -12px;
+}
+.hk-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin-right: -12px;
 }
 
@@ -804,8 +864,12 @@
     font-size: 26px;
     line-height: 32px;
   }
-  .hk-dropzone {
+  .hk-dropzone,
+  .hk-textarea {
     height: 140px;
+  }
+  .hk-filebox {
+    min-height: 140px;
   }
 }
 

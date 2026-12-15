@@ -19,7 +19,7 @@ const enSource = readFileSync(
 )
 
 test('file share area supports both click selection and drag-and-drop upload', () => {
-  expect(homeSource).toContain('const selectFile =')
+  expect(homeSource).toContain('const addFiles =')
   expect(homeSource).toContain('const handleFileDrop =')
   expect(homeSource).toContain('const handleFileDragOver =')
   expect(homeSource).toContain('const handleFileDragLeave =')
@@ -32,7 +32,7 @@ test('file share area supports both click selection and drag-and-drop upload', (
   expect(homeSource).toContain('<label')
   expect(homeSource).toContain('type="file"')
   expect(homeSource).toContain('fileInputRef.current?.click()')
-  expect(homeSource).toContain('selectFile(dropped)')
+  expect(homeSource).toContain('addFiles(dropped)')
   expect(homeSource).toContain("i18n.t('hk.dropHint')")
   expect(homeSource).toContain("i18n.t('hk.maxSize', { size: MAX_SIZE })")
   expect(homeSource).toContain("i18n.t('home.folderUploadNotSupported')")
@@ -40,8 +40,8 @@ test('file share area supports both click selection and drag-and-drop upload', (
 
 test('home leads with file sending and keeps text as a secondary mode', () => {
   expect(homeSource).toContain('class={`hk-dropzone')
-  expect(homeSource).toContain('setTextMode(!textMode)')
-  expect(homeSource).toContain("i18n.t('hk.switchToText')")
+  expect(homeSource).toContain('checked={textMode}')
+  expect(homeSource).toContain("i18n.t('hk.textOnly')")
   expect(homeSource).toContain('<textarea')
 })
 
@@ -85,6 +85,17 @@ test('send and receive live in separate tabs', () => {
 
 test('pasting a file or screenshot anywhere selects it for sending', () => {
   expect(homeSource).toContain("document.addEventListener('paste', onPaste)")
-  expect(homeSource).toContain('selectFile(normalizePastedFile(files[0]))')
+  expect(homeSource).toContain('addFiles(pastedFiles.map(normalizePastedFile))')
   expect(homeSource).toContain("i18n.t('hk.pasteHint', { key: PASTE_KEY })")
+})
+
+test('several files can be added and are zipped into one share', () => {
+  expect(homeSource).toContain('multiple')
+  expect(homeSource).toContain("i18n.t('hk.addMore')")
+  expect(homeSource).toContain('zipSync(entries')
+  expect(homeSource).toContain('removeFileAt(index)')
+})
+
+test('home has a Chinese/English switch', () => {
+  expect(homeSource).toContain("i18n.setLocale(isZh ? 'en' : 'zh-CN')")
 })
