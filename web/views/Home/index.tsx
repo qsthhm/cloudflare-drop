@@ -196,6 +196,41 @@ function shareUrlFor(code: string) {
   return `${window.location.origin}/?code=${code}`
 }
 
+function hasShareCodeParam(value: string) {
+  return /[?&]code=\d{6}(?!\d)/.test(value)
+}
+
+function normalizePastedFile(file: File) {
+  const generic =
+    !file.name || /^image\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name)
+  if (!generic) return file
+  const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
+  const name = `paste-${dayjs().format('YYYYMMDD-HHmmss')}.${ext}`
+  return new File([file], name, { type: file.type, lastModified: Date.now() })
+}
+
+function isEditableTarget(target: EventTarget | null) {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  return (
+    el.isContentEditable ||
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT'
+  )
+}
+
+const PASTE_KEY =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+    ? '⌘V'
+    : 'Ctrl+V'
+
+const HAS_FINE_POINTER =
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(pointer: fine)').matches
+
 function clearCodeParam() {
   const url = new URL(window.location.href)
   if (!url.searchParams.has('code')) return
@@ -368,7 +403,34 @@ export const HomeMain = observer(function HomeMain() {
   const encryptedFileCache = useRef<Blob | null>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
-  const receiveRef = useRef<HTMLElement | null>(null)
+  const [tab, setTab] = useState<'send' | 'receive'>(() =>
+    hasShareCodeParam(window.location.search) ? 'receive' : 'send',
+  )
+  const sendTabRef = useRef<HTMLButtonElement | null>(null)
+  const receiveTabRef = useRef<HTMLButtonElement | null>(null)
+
+  const switchTab = (next: 'send' | 'receive', focusTab = false) => {
+    setTab(next)
+    if (focusTab) {
+      ;(next === 'send' ? sendTabRef : receiveTabRef).current?.focus()
+    }
+    if (next === 'receive' && HAS_FINE_POINTER && !focusTab) {
+      window.setTimeout(() => codeInputRef.current?.focus(), 0)
+    }
+  }
+
+  const handleTabKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      switchTab(tab === 'send' ? 'receive' : 'send', true)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      switchTab('send', true)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      switchTab('receive', true)
+    }
+  }
 
   /* ----- copy ----- */
   const handleCopy = (key: string, value: string) => {
@@ -548,10 +610,68 @@ export const HomeMain = observer(function HomeMain() {
 
   const openCodeFromHistory = (value: string) => {
     setHistoryOpen(false)
+    setTab('receive')
     if (share && !leaveShare()) return
     setCode(value)
     handleResolve(value)
   }
+
+  /* ----- paste anywhere ----- */
+  const handlePaste = (event: ClipboardEvent) => {
+    const data = event.clipboardData
+    if (!data || historyOpen) return
+    const editable = isEditableTarget(event.target)
+    const files = Array.from(data.files ?? [])
+    const hasText = Array.from(data.types ?? []).includes('text/plain')
+
+    // Files (screenshots, files copied in Finder/Explorer) become the file to send.
+    if (files.length > 0 && (!editable || !hasText)) {
+      if (sending !== null) return
+      event.preventDefault()
+      if (sent) resetSend()
+      setTab('send')
+      setTextMode(false)
+      selectFile(normalizePastedFile(files[0]))
+      return
+    }
+
+    if (editable) return
+    const pasted = data.getData('text/plain')
+    if (!pasted.trim()) return
+
+    // A share link (or a bare code on the receive tab) opens it.
+    const linkCode = hasShareCodeParam(pasted)
+      ? extractShareCodeDigits(pasted).slice(0, CODE_LENGTH)
+      : ''
+    const bareCode =
+      tab === 'receive'
+        ? extractShareCodeDigits(pasted).slice(0, CODE_LENGTH)
+        : ''
+    const pastedCode = linkCode || bareCode
+    if (pastedCode.length === CODE_LENGTH) {
+      event.preventDefault()
+      setTab('receive')
+      if (share && !leaveShare()) return
+      setCode(pastedCode)
+      handleResolve(pastedCode)
+      return
+    }
+
+    // Any other text on the send tab becomes text to send.
+    if (tab === 'send' && !sent && sending === null) {
+      event.preventDefault()
+      setTextMode(true)
+      setText((previous) => (previous ? `${previous}\n${pasted}` : pasted))
+    }
+  }
+  const pasteHandlerRef = useRef(handlePaste)
+  pasteHandlerRef.current = handlePaste
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pasteHandlerRef.current(event)
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [])
 
   useEffect(() => {
     const fromUrl = extractShareCodeDigits(
@@ -559,9 +679,7 @@ export const HomeMain = observer(function HomeMain() {
     ).slice(0, CODE_LENGTH)
     if (fromUrl.length === CODE_LENGTH) {
       setCode(fromUrl)
-      handleResolve(fromUrl).then((ok) => {
-        if (ok) receiveRef.current?.scrollIntoView({ block: 'start' })
-      })
+      handleResolve(fromUrl)
     }
     return () => {
       clearTimeout(toastTimer.current)
@@ -690,456 +808,505 @@ export const HomeMain = observer(function HomeMain() {
 
       <main class="hk-main">
         <div class="hk-column">
-          {/* ---------- send ---------- */}
-          <section class="hk-section" aria-labelledby="hk-send-title">
-            <div class="hk-section-head">
-              <h2 id="hk-send-title" class="hk-section-title">
-                {(sent ? !sent.isFile : textMode)
-                  ? i18n.t('hk.sendText')
-                  : i18n.t('hk.sendFile')}
-              </h2>
-              {sent ? (
-                <button
-                  type="button"
-                  class="hk-btn hk-btn-ghost"
-                  onClick={resetSend}
-                >
-                  {i18n.t('hk.sendAnother')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  class="hk-btn hk-btn-ghost"
-                  disabled={sending !== null}
-                  onClick={() => setTextMode(!textMode)}
-                >
-                  {textMode
-                    ? i18n.t('hk.switchToFile')
-                    : i18n.t('hk.switchToText')}
-                </button>
-              )}
-            </div>
-
-            {!sent && (
-              <>
-                {!textMode && !file && (
-                  <label
-                    class={`hk-dropzone${isFileDragging ? ' is-dragging' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    onDragEnter={handleFileDragOver}
-                    onDragOver={handleFileDragOver}
-                    onDragLeave={handleFileDragLeave}
-                    onDrop={handleFileDrop}
-                    onKeyDown={handleFileKeyDown}
-                  >
-                    <span class="hk-dropzone-icon">
-                      <UploadIcon />
-                    </span>
-                    <span class="hk-dropzone-title">
-                      {isFileDragging
-                        ? i18n.t('hk.dropActive')
-                        : i18n.t('hk.dropHint')}
-                    </span>
-                    <span class="hk-muted">
-                      {i18n.t('hk.maxSize', { size: MAX_SIZE })}
-                    </span>
-                    <input
-                      ref={fileInputRef}
-                      class="hk-visually-hidden"
-                      type="file"
-                      tabIndex={-1}
-                      onChange={handleFileChange}
-                    />
-                  </label>
-                )}
-
-                {!textMode && file && (
-                  <div
-                    class="hk-file-row"
-                    onDragOver={handleFileDragOver}
-                    onDragLeave={handleFileDragLeave}
-                    onDrop={handleFileDrop}
-                  >
-                    <span class="hk-type-icon">
-                      <FileIcon />
-                    </span>
-                    <span class="hk-file-meta">
-                      <span class="hk-ellipsis">{file.name}</span>
-                      <span class="hk-muted">{formatSize(file.size)}</span>
-                    </span>
-                    <button
-                      type="button"
-                      class="hk-btn hk-btn-icon"
-                      aria-label={i18n.t('hk.removeFile')}
-                      disabled={sending !== null}
-                      onClick={removeFile}
-                    >
-                      <CloseIcon />
-                    </button>
-                  </div>
-                )}
-
-                {textMode && (
-                  <textarea
-                    class="hk-textarea"
-                    aria-label={i18n.t('hk.sendText')}
-                    placeholder={i18n.t('hk.textPlaceholder')}
-                    value={text}
-                    onInput={(event) =>
-                      setText((event.target as HTMLTextAreaElement).value)
-                    }
-                  />
-                )}
-
-                <div class="hk-options">
-                  <label class="hk-inline">
-                    <span class="hk-label">{i18n.t('hk.keep')}</span>
-                    <select
-                      class="hk-select"
-                      value={duration}
-                      onChange={(event) =>
-                        setDuration((event.target as HTMLSelectElement).value)
-                      }
-                    >
-                      {durationOptions.map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label class="hk-check">
-                    <input
-                      type="checkbox"
-                      checked={isEphemeral}
-                      onChange={(event) =>
-                        setEphemeral((event.target as HTMLInputElement).checked)
-                      }
-                    />
-                    {i18n.t('home.burnAfterRead')}
-                  </label>
-                  <label class="hk-check">
-                    <input
-                      type="checkbox"
-                      checked={encrypt}
-                      onChange={(event) =>
-                        setEncrypt((event.target as HTMLInputElement).checked)
-                      }
-                    />
-                    {i18n.t('hk.setPassword')}
-                  </label>
-                </div>
-
-                {encrypt && (
-                  <div class="hk-stack-4">
-                    <div class="hk-input-wrap">
-                      <LockIcon />
-                      <input
-                        class="hk-input"
-                        type="password"
-                        name="share-password"
-                        autoComplete="new-password"
-                        data-lpignore="true"
-                        data-bwignore="true"
-                        aria-label={i18n.t('password.sharePassword')}
-                        placeholder={i18n.t('hk.passwordPlaceholder')}
-                        value={password}
-                        onInput={(event) =>
-                          setPassword((event.target as HTMLInputElement).value)
-                        }
-                      />
-                    </div>
-                    <span class="hk-muted">{i18n.t('hk.passwordHint')}</span>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  class="hk-btn hk-btn-primary hk-btn-lg hk-btn-block"
-                  disabled={!canSend}
-                  onClick={handleShare}
-                >
-                  {sendingLabel}
-                </button>
-                {typeof sending === 'number' && (
-                  <div class="hk-progress" aria-hidden="true">
-                    <div class="hk-progress-track">
-                      <div
-                        class="hk-progress-bar"
-                        style={{ width: `${sending}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-            {sent && (
-              <div class="hk-card">
-                <div class="hk-card-head">
-                  <span class="hk-success-dot">
-                    <CheckIcon />
-                  </span>
-                  <span style={{ flex: 1 }}>{i18n.t('hk.created')}</span>
-                  <span class="hk-muted">{deletesText(sent.due_date)}</span>
-                </div>
-                <div class="hk-result">
-                  <div class="hk-result-main">
-                    <div
-                      class="hk-code-grid"
-                      role="group"
-                      aria-label={`${i18n.t('hk.codeLabel')} ${sent.code}`}
-                    >
-                      {sent.code.split('').map((digit, index) => (
-                        <div
-                          class="hk-code-box is-static"
-                          key={index}
-                          aria-hidden="true"
-                        >
-                          {digit}
-                        </div>
-                      ))}
-                    </div>
-                    <div class="hk-btn-pair">
-                      <button
-                        type="button"
-                        class="hk-btn hk-btn-primary hk-btn-md"
-                        onClick={() => handleCopy('link', sentUrl)}
-                      >
-                        {copied === 'link'
-                          ? i18n.t('hk.copied')
-                          : i18n.t('hk.copyLink')}
-                      </button>
-                      <button
-                        type="button"
-                        class="hk-btn hk-btn-outline hk-btn-md"
-                        onClick={() => handleCopy('code', sent.code)}
-                      >
-                        {copied === 'code'
-                          ? i18n.t('hk.copied')
-                          : i18n.t('hk.copyCode')}
-                      </button>
-                    </div>
-                  </div>
-                  <div
-                    class="hk-qr"
-                    role="img"
-                    aria-label={i18n.t('hk.scanToReceive')}
-                    dangerouslySetInnerHTML={{ __html: qrSvg }}
-                  />
-                </div>
-                {(sent.isEphemeral || sent.is_encrypted) && (
-                  <div class="hk-tags">
-                    {sent.isEphemeral && (
-                      <span class="hk-tag hk-tag-burn">
-                        {i18n.t('home.burnAfterRead')}
-                      </span>
-                    )}
-                    {sent.is_encrypted && (
-                      <span class="hk-tag hk-tag-lock">
-                        {i18n.t('hk.encrypted')}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          <div class="hk-divider" />
-
-          {/* ---------- receive ---------- */}
-          <section
-            ref={receiveRef}
-            class="hk-section"
-            aria-labelledby="hk-recv-title"
+          <div
+            class="hk-tabs"
+            role="tablist"
+            aria-label={i18n.t('hk.tabsLabel')}
           >
-            <div class="hk-section-head">
-              <h2 id="hk-recv-title" class="hk-section-title">
-                {i18n.t('hk.receive')}
-              </h2>
-              {share ? (
-                <button
-                  type="button"
-                  class="hk-btn hk-btn-ghost"
-                  onClick={leaveShare}
-                >
-                  {i18n.t('hk.changeCode')}
-                </button>
-              ) : (
-                <span class="hk-muted">{i18n.t('hk.receiveHint')}</span>
-              )}
-            </div>
+            <button
+              ref={sendTabRef}
+              type="button"
+              role="tab"
+              id="hk-tab-send"
+              class="hk-tab"
+              aria-selected={tab === 'send'}
+              aria-controls="hk-panel-send"
+              tabIndex={tab === 'send' ? 0 : -1}
+              onClick={() => switchTab('send')}
+              onKeyDown={handleTabKeyDown}
+            >
+              {i18n.t('hk.tabSend')}
+            </button>
+            <button
+              ref={receiveTabRef}
+              type="button"
+              role="tab"
+              id="hk-tab-receive"
+              class="hk-tab"
+              aria-selected={tab === 'receive'}
+              aria-controls="hk-panel-receive"
+              tabIndex={tab === 'receive' ? 0 : -1}
+              onClick={() => switchTab('receive')}
+              onKeyDown={handleTabKeyDown}
+            >
+              {i18n.t('hk.tabReceive')}
+            </button>
+          </div>
 
-            {!share && (
-              <div class={`hk-code${resolving ? ' is-busy' : ''}`}>
-                <div class="hk-code-grid" aria-hidden="true">
-                  {Array.from({ length: CODE_LENGTH }, (_, index) => {
-                    const active =
-                      codeFocus &&
-                      index === activeIndex &&
-                      digits.length < CODE_LENGTH
-                    return (
-                      <div
-                        key={index}
-                        class={`hk-code-box${digits[index] ? ' is-filled' : ''}${active ? ' is-active' : ''}`}
-                      >
-                        {digits[index] ?? ''}
-                        {active && <span class="hk-caret" />}
-                      </div>
-                    )
-                  })}
-                </div>
-                <input
-                  ref={codeInputRef}
-                  class="hk-code-input"
-                  aria-label={i18n.t('hk.codeLabel')}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={code}
-                  disabled={resolving}
-                  onInput={handleCodeInput}
-                  onFocus={() => setCodeFocus(true)}
-                  onBlur={() => setCodeFocus(false)}
-                />
-              </div>
-            )}
-
-            {share && (
-              <div class="hk-card">
-                {isTextShare && textContent !== null && (
-                  <>
-                    <div class="hk-text-content">{textContent}</div>
-                    <button
-                      type="button"
-                      class="hk-btn hk-btn-primary hk-btn-md hk-btn-block"
-                      onClick={() => handleCopy('text', textContent)}
-                    >
-                      {copied === 'text'
-                        ? i18n.t('hk.copied')
-                        : i18n.t('hk.copyText')}
-                    </button>
-                  </>
-                )}
-
-                {!isTextShare && (
-                  <div class="hk-file-row is-plain">
-                    <span class="hk-type-icon">
-                      <FileIcon />
-                    </span>
-                    <span class="hk-file-meta">
-                      <span class="hk-ellipsis">{displayName}</span>
-                      <span class="hk-muted">
-                        {[formatSize(share.size), deletesText(share.due_date)]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    </span>
-                  </div>
-                )}
-
-                {locked && (
-                  <div class="hk-row-8">
-                    <div class="hk-input-wrap">
-                      <LockIcon />
-                      <input
-                        class="hk-input"
-                        type="password"
-                        name="share-password"
-                        autoComplete="off"
-                        data-lpignore="true"
-                        data-bwignore="true"
-                        aria-label={i18n.t('password.sharePassword')}
-                        placeholder={i18n.t('hk.lockedPlaceholder')}
-                        value={recvPassword}
-                        disabled={unlocking}
-                        onInput={(event) =>
-                          setRecvPassword(
-                            (event.target as HTMLInputElement).value,
-                          )
-                        }
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') handleUnlock()
-                        }}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      class="hk-btn hk-btn-primary hk-btn-md"
-                      disabled={!recvPassword || unlocking}
-                      onClick={handleUnlock}
-                    >
-                      {isTextShare
-                        ? i18n.t('hk.unlockOnly')
-                        : i18n.t('hk.unlock')}
-                    </button>
-                  </div>
-                )}
-
-                {!isTextShare && !share.is_encrypted && (
-                  <a
-                    class="hk-btn hk-btn-primary hk-btn-md hk-btn-block"
-                    href={`/files/${share.id}?token=${share.token}`}
-                    target="_blank"
-                    rel="noopener"
-                    onClick={() => setDownloaded(true)}
+          {/* ---------- send ---------- */}
+          {tab === 'send' && (
+            <section
+              id="hk-panel-send"
+              role="tabpanel"
+              aria-labelledby="hk-tab-send"
+              class="hk-section"
+            >
+              <div class="hk-section-head">
+                <h2 id="hk-send-title" class="hk-section-title">
+                  {(sent ? !sent.isFile : textMode)
+                    ? i18n.t('hk.sendText')
+                    : i18n.t('hk.sendFile')}
+                </h2>
+                {sent ? (
+                  <button
+                    type="button"
+                    class="hk-btn hk-btn-ghost"
+                    onClick={resetSend}
                   >
-                    {i18n.t('hk.download')}
-                  </a>
+                    {i18n.t('hk.sendAnother')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    class="hk-btn hk-btn-ghost"
+                    disabled={sending !== null}
+                    onClick={() => setTextMode(!textMode)}
+                  >
+                    {textMode
+                      ? i18n.t('hk.switchToFile')
+                      : i18n.t('hk.switchToText')}
+                  </button>
                 )}
+              </div>
 
-                {!isTextShare &&
-                  share.is_encrypted &&
-                  downloaded &&
-                  downloadProgress === null && (
-                    <button
-                      type="button"
-                      class="hk-btn hk-btn-outline hk-btn-md hk-btn-block"
-                      onClick={downloadEncryptedFile}
+              {!sent && (
+                <>
+                  {!textMode && !file && (
+                    <label
+                      class={`hk-dropzone${isFileDragging ? ' is-dragging' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onDragEnter={handleFileDragOver}
+                      onDragOver={handleFileDragOver}
+                      onDragLeave={handleFileDragLeave}
+                      onDrop={handleFileDrop}
+                      onKeyDown={handleFileKeyDown}
                     >
-                      {i18n.t('hk.download')}
-                    </button>
+                      <span class="hk-dropzone-icon">
+                        <UploadIcon />
+                      </span>
+                      <span class="hk-dropzone-title">
+                        {isFileDragging
+                          ? i18n.t('hk.dropActive')
+                          : i18n.t('hk.dropHint')}
+                      </span>
+                      <span class="hk-muted">
+                        {i18n.t('hk.maxSize', { size: MAX_SIZE })}
+                        {HAS_FINE_POINTER &&
+                          ` · ${i18n.t('hk.pasteHint', { key: PASTE_KEY })}`}
+                      </span>
+                      <input
+                        ref={fileInputRef}
+                        class="hk-visually-hidden"
+                        type="file"
+                        tabIndex={-1}
+                        onChange={handleFileChange}
+                      />
+                    </label>
                   )}
 
-                {downloadProgress !== null && (
-                  <div class="hk-progress">
+                  {!textMode && file && (
                     <div
-                      class="hk-progress-track"
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={downloadProgress}
+                      class="hk-file-row"
+                      onDragOver={handleFileDragOver}
+                      onDragLeave={handleFileDragLeave}
+                      onDrop={handleFileDrop}
                     >
-                      <div
-                        class="hk-progress-bar"
-                        style={{ width: `${downloadProgress}%` }}
-                      />
+                      <span class="hk-type-icon">
+                        <FileIcon />
+                      </span>
+                      <span class="hk-file-meta">
+                        <span class="hk-ellipsis">{file.name}</span>
+                        <span class="hk-muted">{formatSize(file.size)}</span>
+                      </span>
+                      <button
+                        type="button"
+                        class="hk-btn hk-btn-icon"
+                        aria-label={i18n.t('hk.removeFile')}
+                        disabled={sending !== null}
+                        onClick={removeFile}
+                      >
+                        <CloseIcon />
+                      </button>
                     </div>
-                    <span class="hk-muted hk-progress-text">
-                      {downloadProgress}%
-                    </span>
-                  </div>
-                )}
+                  )}
 
-                {!isTextShare && downloaded && downloadProgress === null && (
+                  {textMode && (
+                    <textarea
+                      class="hk-textarea"
+                      aria-label={i18n.t('hk.sendText')}
+                      placeholder={i18n.t('hk.textPlaceholder')}
+                      value={text}
+                      onInput={(event) =>
+                        setText((event.target as HTMLTextAreaElement).value)
+                      }
+                    />
+                  )}
+
+                  <div class="hk-options">
+                    <label class="hk-inline">
+                      <span class="hk-label">{i18n.t('hk.keep')}</span>
+                      <select
+                        class="hk-select"
+                        value={duration}
+                        onChange={(event) =>
+                          setDuration((event.target as HTMLSelectElement).value)
+                        }
+                      >
+                        {durationOptions.map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label class="hk-check">
+                      <input
+                        type="checkbox"
+                        checked={isEphemeral}
+                        onChange={(event) =>
+                          setEphemeral(
+                            (event.target as HTMLInputElement).checked,
+                          )
+                        }
+                      />
+                      {i18n.t('home.burnAfterRead')}
+                    </label>
+                    <label class="hk-check">
+                      <input
+                        type="checkbox"
+                        checked={encrypt}
+                        onChange={(event) =>
+                          setEncrypt((event.target as HTMLInputElement).checked)
+                        }
+                      />
+                      {i18n.t('hk.setPassword')}
+                    </label>
+                  </div>
+
+                  {encrypt && (
+                    <div class="hk-stack-4">
+                      <div class="hk-input-wrap">
+                        <LockIcon />
+                        <input
+                          class="hk-input"
+                          type="password"
+                          name="share-password"
+                          autoComplete="new-password"
+                          data-lpignore="true"
+                          data-bwignore="true"
+                          aria-label={i18n.t('password.sharePassword')}
+                          placeholder={i18n.t('hk.passwordPlaceholder')}
+                          value={password}
+                          onInput={(event) =>
+                            setPassword(
+                              (event.target as HTMLInputElement).value,
+                            )
+                          }
+                        />
+                      </div>
+                      <span class="hk-muted">{i18n.t('hk.passwordHint')}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    class="hk-btn hk-btn-primary hk-btn-lg hk-btn-block"
+                    disabled={!canSend}
+                    onClick={handleShare}
+                  >
+                    {sendingLabel}
+                  </button>
+                  {typeof sending === 'number' && (
+                    <div class="hk-progress" aria-hidden="true">
+                      <div class="hk-progress-track">
+                        <div
+                          class="hk-progress-bar"
+                          style={{ width: `${sending}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {sent && (
+                <div class="hk-card">
                   <div class="hk-card-head">
                     <span class="hk-success-dot">
                       <CheckIcon />
                     </span>
-                    <span>{i18n.t('hk.downloaded')}</span>
+                    <span style={{ flex: 1 }}>{i18n.t('hk.created')}</span>
+                    <span class="hk-muted">{deletesText(sent.due_date)}</span>
                   </div>
-                )}
+                  <div class="hk-result">
+                    <div class="hk-result-main">
+                      <div
+                        class="hk-code-grid"
+                        role="group"
+                        aria-label={`${i18n.t('hk.codeLabel')} ${sent.code}`}
+                      >
+                        {sent.code.split('').map((digit, index) => (
+                          <div
+                            class="hk-code-box is-static"
+                            key={index}
+                            aria-hidden="true"
+                          >
+                            {digit}
+                          </div>
+                        ))}
+                      </div>
+                      <div class="hk-btn-pair">
+                        <button
+                          type="button"
+                          class="hk-btn hk-btn-primary hk-btn-md"
+                          onClick={() => handleCopy('link', sentUrl)}
+                        >
+                          {copied === 'link'
+                            ? i18n.t('hk.copied')
+                            : i18n.t('hk.copyLink')}
+                        </button>
+                        <button
+                          type="button"
+                          class="hk-btn hk-btn-outline hk-btn-md"
+                          onClick={() => handleCopy('code', sent.code)}
+                        >
+                          {copied === 'code'
+                            ? i18n.t('hk.copied')
+                            : i18n.t('hk.copyCode')}
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      class="hk-qr"
+                      role="img"
+                      aria-label={i18n.t('hk.scanToReceive')}
+                      dangerouslySetInnerHTML={{ __html: qrSvg }}
+                    />
+                  </div>
+                  {(sent.isEphemeral || sent.is_encrypted) && (
+                    <div class="hk-tags">
+                      {sent.isEphemeral && (
+                        <span class="hk-tag hk-tag-burn">
+                          {i18n.t('home.burnAfterRead')}
+                        </span>
+                      )}
+                      {sent.is_encrypted && (
+                        <span class="hk-tag hk-tag-lock">
+                          {i18n.t('hk.encrypted')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
-                {share.is_ephemeral && (
-                  <div class="hk-notice hk-muted">
-                    <WarnIcon />
-                    {i18n.t('hk.burnNotice')}
-                  </div>
+          {/* ---------- receive ---------- */}
+          {tab === 'receive' && (
+            <section
+              id="hk-panel-receive"
+              role="tabpanel"
+              aria-labelledby="hk-tab-receive"
+              class="hk-section"
+            >
+              <div class="hk-section-head">
+                <span class="hk-muted">
+                  {share
+                    ? `${i18n.t('hk.codeLabel')} ${share.code}`
+                    : i18n.t('hk.receiveHint')}
+                </span>
+                {share && (
+                  <button
+                    type="button"
+                    class="hk-btn hk-btn-ghost"
+                    onClick={leaveShare}
+                  >
+                    {i18n.t('hk.changeCode')}
+                  </button>
                 )}
               </div>
-            )}
-          </section>
+
+              {!share && (
+                <div class={`hk-code${resolving ? ' is-busy' : ''}`}>
+                  <div class="hk-code-grid" aria-hidden="true">
+                    {Array.from({ length: CODE_LENGTH }, (_, index) => {
+                      const active =
+                        codeFocus &&
+                        index === activeIndex &&
+                        digits.length < CODE_LENGTH
+                      return (
+                        <div
+                          key={index}
+                          class={`hk-code-box${digits[index] ? ' is-filled' : ''}${active ? ' is-active' : ''}`}
+                        >
+                          {digits[index] ?? ''}
+                          {active && <span class="hk-caret" />}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <input
+                    ref={codeInputRef}
+                    class="hk-code-input"
+                    aria-label={i18n.t('hk.codeLabel')}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={code}
+                    disabled={resolving}
+                    onInput={handleCodeInput}
+                    onFocus={() => setCodeFocus(true)}
+                    onBlur={() => setCodeFocus(false)}
+                  />
+                </div>
+              )}
+
+              {share && (
+                <div class="hk-card">
+                  {isTextShare && textContent !== null && (
+                    <>
+                      <div class="hk-text-content">{textContent}</div>
+                      <button
+                        type="button"
+                        class="hk-btn hk-btn-primary hk-btn-md hk-btn-block"
+                        onClick={() => handleCopy('text', textContent)}
+                      >
+                        {copied === 'text'
+                          ? i18n.t('hk.copied')
+                          : i18n.t('hk.copyText')}
+                      </button>
+                    </>
+                  )}
+
+                  {!isTextShare && (
+                    <div class="hk-file-row is-plain">
+                      <span class="hk-type-icon">
+                        <FileIcon />
+                      </span>
+                      <span class="hk-file-meta">
+                        <span class="hk-ellipsis">{displayName}</span>
+                        <span class="hk-muted">
+                          {[formatSize(share.size), deletesText(share.due_date)]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  {locked && (
+                    <div class="hk-row-8">
+                      <div class="hk-input-wrap">
+                        <LockIcon />
+                        <input
+                          class="hk-input"
+                          type="password"
+                          name="share-password"
+                          autoComplete="off"
+                          data-lpignore="true"
+                          data-bwignore="true"
+                          aria-label={i18n.t('password.sharePassword')}
+                          placeholder={i18n.t('hk.lockedPlaceholder')}
+                          value={recvPassword}
+                          disabled={unlocking}
+                          onInput={(event) =>
+                            setRecvPassword(
+                              (event.target as HTMLInputElement).value,
+                            )
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') handleUnlock()
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        class="hk-btn hk-btn-primary hk-btn-md"
+                        disabled={!recvPassword || unlocking}
+                        onClick={handleUnlock}
+                      >
+                        {isTextShare
+                          ? i18n.t('hk.unlockOnly')
+                          : i18n.t('hk.unlock')}
+                      </button>
+                    </div>
+                  )}
+
+                  {!isTextShare && !share.is_encrypted && (
+                    <a
+                      class="hk-btn hk-btn-primary hk-btn-md hk-btn-block"
+                      href={`/files/${share.id}?token=${share.token}`}
+                      target="_blank"
+                      rel="noopener"
+                      onClick={() => setDownloaded(true)}
+                    >
+                      {i18n.t('hk.download')}
+                    </a>
+                  )}
+
+                  {!isTextShare &&
+                    share.is_encrypted &&
+                    downloaded &&
+                    downloadProgress === null && (
+                      <button
+                        type="button"
+                        class="hk-btn hk-btn-outline hk-btn-md hk-btn-block"
+                        onClick={downloadEncryptedFile}
+                      >
+                        {i18n.t('hk.download')}
+                      </button>
+                    )}
+
+                  {downloadProgress !== null && (
+                    <div class="hk-progress">
+                      <div
+                        class="hk-progress-track"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={downloadProgress}
+                      >
+                        <div
+                          class="hk-progress-bar"
+                          style={{ width: `${downloadProgress}%` }}
+                        />
+                      </div>
+                      <span class="hk-muted hk-progress-text">
+                        {downloadProgress}%
+                      </span>
+                    </div>
+                  )}
+
+                  {!isTextShare && downloaded && downloadProgress === null && (
+                    <div class="hk-card-head">
+                      <span class="hk-success-dot">
+                        <CheckIcon />
+                      </span>
+                      <span>{i18n.t('hk.downloaded')}</span>
+                    </div>
+                  )}
+
+                  {share.is_ephemeral && (
+                    <div class="hk-notice hk-muted">
+                      <WarnIcon />
+                      {i18n.t('hk.burnNotice')}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </main>
 

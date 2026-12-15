@@ -74,3 +74,17 @@ test('file share dropzone copy is translated', () => {
     "'Folder upload is not supported. Please choose a single file.'",
   )
 })
+
+test('send and receive live in separate tabs', () => {
+  expect(homeSource).toContain('role="tablist"')
+  expect(homeSource).toContain('aria-controls="hk-panel-send"')
+  expect(homeSource).toContain('aria-controls="hk-panel-receive"')
+  expect(homeSource).toContain("i18n.t('hk.tabSend')")
+  expect(homeSource).toContain("i18n.t('hk.tabReceive')")
+})
+
+test('pasting a file or screenshot anywhere selects it for sending', () => {
+  expect(homeSource).toContain("document.addEventListener('paste', onPaste)")
+  expect(homeSource).toContain('selectFile(normalizePastedFile(files[0]))')
+  expect(homeSource).toContain("i18n.t('hk.pasteHint', { key: PASTE_KEY })")
+})

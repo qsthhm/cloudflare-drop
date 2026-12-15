@@ -65,7 +65,7 @@
   flex: 1;
   display: flex;
   justify-content: center;
-  padding: 56px 16px 64px;
+  padding: 40px 16px 64px;
 }
 
 .hk-column {
@@ -73,7 +73,45 @@
   max-width: 520px;
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 24px;
+}
+
+/* Send / receive tabs */
+.hk-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--hk-fill-hover);
+}
+.hk-tab {
+  appearance: none;
+  height: 40px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hk-text-2);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+.hk-tab:hover {
+  color: var(--hk-text);
+}
+.hk-tab[aria-selected='true'] {
+  background: var(--hk-white);
+  color: var(--hk-text);
+  box-shadow: 0 1px 3px rgba(31, 35, 41, 0.12);
+}
+.hk-tab:focus-visible {
+  outline: 2px solid var(--hk-text);
+  outline-offset: 2px;
 }
 
 .hk-section {
